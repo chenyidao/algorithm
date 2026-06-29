@@ -1,0 +1,131 @@
+import java.util.*;
+
+/**
+ * MongoDB 完美分页 - 简化版
+ *
+ * 核心思路: 把页码分组,每组缓存一个边界 _id,组内用 _id < 边界 + 小 skip 翻页
+ *
+ * 适用: 携带过滤条件 (username / dep3 / dep4 / isValidData) 的任意页码跳转
+ */
+public class PerfectPagingDemo {
+
+    /** 业务实体 */
+    public static class UserData {
+        public Long id;
+        public String username;
+        public String dep3;
+        public String dep4;
+        public Boolean isValidData;
+
+        public UserData(Long id, String username, String dep3, String dep4, Boolean isValidData) {
+            this.id = id; this.username = username; this.dep3 = dep3;
+            this.dep4 = dep4; this.isValidData = isValidData;
+        }
+    }
+
+    /** 过滤条件 (前端参数) */
+    public static class Filter {
+        public String username;
+        public String dep3;
+        public String dep4;
+        public Boolean isValidData;
+
+        boolean match(UserData u) {
+            if (username != null && !username.equals(u.username)) return false;
+            if (dep3 != null && !dep3.equals(u.dep3)) return false;
+            if (dep4 != null && !dep4.equals(u.dep4)) return false;
+            if (isValidData != null && !isValidData.equals(u.isValidData)) return false;
+            return true;
+        }
+    }
+
+    /** 分页参数 */
+    public static class PageReq {
+        public int pageNum;
+        public int pageSize;
+        public int groupSize = 8; // 每 8 页一组
+    }
+
+    /**
+     * 完美分页核心算法
+     *
+     * @param data 模拟的集合
+     * @param f    过滤条件
+     * @param r    分页请求
+     * @return 当前页数据
+     */
+    public static List<UserData> paginate(List<UserData> data, Filter f, PageReq r) {
+        int pageSize  = r.pageSize  > 0 ? r.pageSize  : 20;
+        int groupSize = r.groupSize > 0 ? r.groupSize : 8;
+        int pageNum   = r.pageNum   > 0 ? r.pageNum   : 1;
+
+        int groupIdx = (pageNum - 1) / groupSize;       // 组号
+        int skipInGroup = (pageNum - 1) % groupSize;    // 组内偏移
+
+        // 1. 过滤 + 按 _id 倒序
+        List<UserData> sorted = new ArrayList<>();
+        for (UserData u : data) if (f.match(u)) sorted.add(u);
+        sorted.sort((a, b) -> Long.compare(b.id, a.id));
+
+        // 2. O(1) 计算该组的 start_id
+        Long startId = null;
+        if (groupIdx > 0) {
+            int idx = groupIdx * groupSize * pageSize;
+            if (idx < sorted.size()) startId = sorted.get(idx).id;
+        }
+
+        // 3. 组内 skip 取一页
+        int fromIdx = (startId == null)
+            ? skipInGroup * pageSize
+            : indexOf(sorted, startId) + skipInGroup * pageSize;
+
+        if (fromIdx < 0) fromIdx = 0;
+        if (fromIdx >= sorted.size()) return Collections.emptyList();
+        return sorted.subList(fromIdx, Math.min(fromIdx + pageSize, sorted.size()));
+    }
+
+    /** 二分查找 _id 位置 */
+    private static int indexOf(List<UserData> sorted, Long id) {
+        int l = 0, r = sorted.size() - 1;
+        while (l <= r) {
+            int m = (l + r) >>> 1;
+            long mid = sorted.get(m).id;
+            if (mid == id) return m;
+            if (mid > id) l = m + 1; // 降序: 大值在左
+            else r = m - 1;
+        }
+        return -1;
+    }
+
+    // ========== 演示 ==========
+    public static void main(String[] args) {
+        // 1. 造 1 万条数据
+        List<UserData> data = new ArrayList<>();
+        String[] dep3s = {"Tech", "Product", "Operation"};
+        String[] dep4s = {"Backend", "Frontend", "QA"};
+        Random rnd = new Random(1);
+        for (int i = 1; i <= 10000; i++) {
+            data.add(new UserData((long) i, "u" + i,
+                    dep3s[rnd.nextInt(3)], dep4s[rnd.nextInt(3)], rnd.nextInt(10) < 8));
+        }
+
+        // 2. 4 个过滤条件
+        Filter f = new Filter();
+        f.dep3 = "Tech";
+        f.dep4 = "Backend";
+        f.isValidData = true;
+        // f.username = "u5000"; // 可选
+
+        // 3. 直接跳到第 50 页
+        PageReq r = new PageReq();
+        r.pageNum = 50;
+        r.pageSize = 20;
+
+        List<UserData> page = paginate(data, f, r);
+        System.out.println("第 " + r.pageNum + " 页,共 " + page.size() + " 条");
+        if (!page.isEmpty()) {
+            System.out.println("首条 id=" + page.get(0).id);
+            System.out.println("末条 id=" + page.get(page.size() - 1).id);
+        }
+    }
+}
